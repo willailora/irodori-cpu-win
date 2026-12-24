@@ -198,3 +198,38 @@ the same sample for sample and 7.36 dB from plain, another take, as 0.1.7-win.1'
 set is 85.97 dB from plain, the largest difference 5 of PCM16. Cohere Transcribe 2.0 nano heard the 25 characters with
 no error from both builds and the 116 with the same one (書き出し for 描き出し, 1.6%). Not checked here: a Linux build of
 this merge, the AVX-512 sets under MSVC beyond compiling, and other AVX2 CPUs.
+
+## Windows x64, integration of 0.2.1 (2026-12-25)
+
+v0.2.1 merged into the branch of 0.2.0 at 39ad793. The reader refuses malformed GGUF files as upstream's does and unmaps
+them, `fast-24k` is fetched with Windows' curl, and paths stay in UTF-8. DeNA's four distilled decoders, which upstream
+takes from the PDD files alone, are fetched from their repository for every model (`tools/models.cpp`): each published
+safetensors file is checked by its SHA-256 and rewritten as a GGUF file with the names and the order the codec reads.
+
+Same Core i9-14900K, Windows 11, MSVC 19.44 x64 Release with the static runtime, 32 threads without affinity,
+v5-Small-MF Q8_0 at int8, 8 steps, seed 1. Each worker read the 25 and the 116 characters twice and was timed on the
+second. Two comparisons, A and B, each of three alternating rounds; medians in seconds, the total from the request to the
+end line with base64 decoded. The machine was in use, so compare within one of them.
+
+| | Characters | Build | Sampling | Codec | Total | RTFx | Peak working set |
+|---|---|---|---|---|---|---|---|
+| A | 116 | 0.1.7-win.1 | 1.824 | 1.078 | 3.139 | 6.59 | 1.41 GiB |
+| A | 116 | 0.2.1, `original` | 1.723 | 0.921 | 2.864 | 7.22 | 1.10 GiB |
+| A | 116 | 0.2.1, `fast-24k` | 1.772 | 0.159 | 2.126 | 9.73 | 0.87 GiB |
+| A | 25 | 0.1.7-win.1 | 0.486 | 0.246 | 0.851 | 4.51 | 1.35 GiB |
+| A | 25 | 0.2.1, `original` | 0.446 | 0.236 | 0.796 | 4.82 | 0.93 GiB |
+| A | 25 | 0.2.1, `fast-24k` | 0.467 | 0.035 | 0.614 | 6.25 | 0.80 GiB |
+| B | 116 | 0.2.1, `original` | 1.781 | 0.838 | 2.797 | 7.39 | 1.10 GiB |
+| B | 116 | 0.2.1, `fast-24k` | 1.663 | 0.147 | 1.983 | 10.43 | 0.87 GiB |
+| B | 116 | 0.2.1, `w768-24k` | 1.820 | 0.256 | 2.290 | 9.03 | 0.97 GiB |
+| B | 116 | 0.2.1, `w384-24k` | 1.734 | 0.126 | 2.059 | 10.05 | 0.89 GiB |
+| B | 25 | 0.2.1, `original` | 0.417 | 0.195 | 0.713 | 5.39 | 0.93 GiB |
+| B | 25 | 0.2.1, `fast-24k` | 0.449 | 0.032 | 0.585 | 6.56 | 0.80 GiB |
+| B | 25 | 0.2.1, `w768-24k` | 0.447 | 0.064 | 0.615 | 6.24 | 0.87 GiB |
+| B | 25 | 0.2.1, `w384-24k` | 0.420 | 0.028 | 0.555 | 6.91 | 0.82 GiB |
+
+The worker's 24 kHz decoders include the conversion to 48 kHz. `gguf-check` and `kernels-check` pass. The original decoder
+gave the PCM of the 0.2.0 merge for both texts. The four converted decoders hold the tensors of an earlier conversion with
+NumPy, with which the codec at f32 had matched the official PyTorch decoder (w384-24k: 115.94 dB), and `say` gave the
+same PCM with each as the build that read that conversion. In one worker, each decoder chosen per request gave the audio of
+`say`: the samples of the 24 kHz ones are every other one of the worker's 48 kHz.

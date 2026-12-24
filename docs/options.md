@@ -60,7 +60,8 @@ v5-Small と PDD の2つが受け付けるもの:
 | 値 | 使えるモデルと音声の違い |
 |---|---|
 | `original` | どのモデルにも入っている 48 kHz の decoder です。 |
-| `w768-48k`、`w384-48k` | PDD の2つに入っている DeNA の軽量版です。どちらも 48 kHz で、`w384-48k` は速いぶん少し自然さが落ちます。 |
+| `w768-48k`、`w384-48k` | DeNA の軽量版です。どちらも 48 kHz で、`w384-48k` は速いぶん少し自然さが落ちます。PDD の2つには入っていて、ほかのモデルでは取得して使います(Windows 版)。 |
+| `w768-24k`、`w384-24k` | DeNA の軽量版の 24 kHz です。どのモデルでも、取得して使えます(Windows 版)。12 kHz より高い音は入りません。 |
 | `fast-24k` | どのモデルでも使えます。Aratako の Fast Decoder が 24 kHz の音声を作ります。12 kHz より高い音は入りません。 |
 
 ```sh
@@ -69,11 +70,13 @@ irodori-cpu say irodori-tts-v5-mf --codec-decoder fast-24k --voice none --text "
 
 `--codec-decoder fast-24k` を付けると、初回に公式の重みから約 37 MB を取得して、モデルと同じ保存先に GGUF として置きます。Python は要りません。低い精度にすると音質が落ちるため、`--precision` の指定にかかわらず、この decoder は公式実装と同じ `f32` で計算します。
 
+DeNA の4つも同じように、`--codec-decoder w384-24k` のように書くと、初回に [DeNA の配布元](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)から 25〜76 MB を取得して GGUF に直します。こちらは `--precision` で選んだ精度で計算します。
+
 モデルのオプションを調べるとき、`irodori-cpu options MODEL --json` は、追加で取得できる decoder の名前を `downloadable_codec_decoders` に返します。取得後は、その名前が `codec_decoder` の `choices` に移ります。オプションを調べるだけでは decoder を取得しません。
 
-`worker` や `serve` でリクエストごとに切り替えるときは、起動前に `irodori-cpu pull fast-24k` を実行してください。起動後は `"codec_decoder":"fast-24k"` を送ったときだけ使います。起動時に `--codec-decoder fast-24k` を付けた場合は、こちらが既定になります。
+`worker` や `serve` でリクエストごとに切り替えるときは、起動前に `irodori-cpu pull fast-24k` のように、使うものを取得してください。起動後は `"codec_decoder":"fast-24k"` を送ったときだけ使います。起動時に `--codec-decoder fast-24k` を付けた場合は、こちらが既定になります。
 
-`say` は 24 kHz の WAVE を書きます。`serve` で 24 kHz の PCM を指定したときも、そのまま返します。`worker` と `serve` の 48 kHz 出力では、サンプリングレートを 48 kHz に変換します。音量が大きいところでは、公式実装と同じく、16ビットで表せる範囲を超えた波形の先端が切れることがあります。
+24 kHz のものを選ぶと、`say` は 24 kHz の WAVE を書きます。`serve` で 24 kHz の PCM を指定したときも、そのまま返します。`worker` と `serve` の 48 kHz 出力では、サンプリングレートを 48 kHz に変換します。音量が大きいところでは、公式実装と同じく、16ビットで表せる範囲を超えた波形の先端が切れることがあります。
 
 ### ガイダンス
 

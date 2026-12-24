@@ -1,4 +1,84 @@
-<!-- Modified in 2026 by willailora: added the section about the Windows fork. -->
+<!-- Written in 2026 by willailora for irodori-cpu-win. Below the line is upstream's README of 0.2.1. -->
+# irodori-cpu-win
+
+Runs [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) v5, a Japanese speech synthesis model, on Windows with the CPU alone. No GPU, no WSL and no Python.
+
+This is [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) ported to Windows. The original does not plan to support Windows ([ROADMAP](https://github.com/nyosegawa/irodori-cpu/blob/main/ROADMAP.md), in Japanese), so the Windows version is published on its own. It is not official and not affiliated with the original repository. Please do not send questions about the Windows version there.
+
+[日本語](README.md) · English
+
+## Usage
+
+1. Download `irodori-cpu-win-*-x64.zip` from [Releases](https://github.com/willailora/irodori-cpu-win/releases) and unzip it anywhere. There is nothing to install.
+2. Open PowerShell in that folder and run this. The first run fetches the model (about 1.7 GB) and the decoder (about 37 MB).
+
+```powershell
+.\irodori-cpu.exe say irodori-tts-v5-mf --voice none --steps 8 --codec-decoder fast-24k --text "明日の東京は晴れです。" -o out.wav
+```
+
+To speak in a recorded voice, make a voice file first.
+
+```powershell
+.\irodori-cpu.exe voice me.wav me.voice.gguf
+.\irodori-cpu.exe say irodori-tts-v5-mf --voice me.voice.gguf --steps 8 --codec-decoder fast-24k --text "明日の東京は晴れです。" -o out.wav
+```
+
+- We recommend `--steps 8` for longer texts. With the default 4 steps, noise appeared in the second half of a 20-second utterance.
+- To use it from another program, run `worker` ([docs/worker.md](docs/worker.md), in Japanese). It keeps the model loaded and takes one sentence at a time.
+- Models go into `%LOCALAPPDATA%\speech.cpp\models`; set `SPEECH_MODEL_DIR` to change that. They are fetched with the curl that comes with Windows.
+
+## Choosing the decoder
+
+`--codec-decoder` chooses the part that makes the audio at the end. Every decoder works with every model and is fetched at its first use. `irodori-cpu.exe pull NAME` fetches one beforehand.
+
+| Name | Audio | Size | Long | Short | |
+|---|---|---|---:|---:|---|
+| `original` | 48 kHz | in the model | 2.80 s | 0.71 s | The codec's own. Keeps the highest frequencies |
+| `fast-24k` | 24 kHz | 37 MB | 1.98 s | 0.59 s | Fast Decoder by Aratako, the author of Irodori-TTS |
+| `w768-24k` | 24 kHz | 76 MB | 2.29 s | 0.61 s | DeNA's distilled decoder |
+| `w384-24k` | 24 kHz | 25 MB | 2.06 s | 0.56 s | DeNA's distilled decoder, the smallest |
+
+The times are for 20.68 s and 3.84 s of speech, under the conditions of "Speed" below. 24 kHz audio has nothing above 12 kHz. DeNA's 48 kHz decoders `w768-48k` and `w384-48k` can be chosen too.
+
+The author of this port heard no difference between `fast-24k` and `w384-24k`. Use whichever you like.
+
+## Speed
+
+Medians of three alternating runs of the previous release, `v0.1.7-win.1`, and 0.2.1 on a Core i9-14900K on 2026-12-25: v5-Small-MF Q8_0, 8 steps, `int8`, 32 threads, without the loading time. Other programs were running on the PC.
+
+| | 0.1.7-win.1 | 0.2.1 | 0.2.1 with `fast-24k` |
+|---|---:|---:|---:|
+| Long (20.68 s of speech) | 3.14 s | 2.86 s | 2.13 s |
+| Short (3.84 s of speech) | 0.85 s | 0.80 s | 0.61 s |
+| Peak memory (long) | 1.41 GiB | 1.10 GiB | 0.87 GiB |
+
+[docs/windows.md](docs/windows.md) has the measurements of the earlier versions and of what was changed for Windows alone.
+
+## Differences from irodori-cpu
+
+- One exe built with MSVC. The Visual C++ Redistributable is not needed.
+- It needs a 64-bit CPU with AVX2, FMA and F16C, and uses AVX-VNNI for `int8` where there is one.
+- DeNA's four distilled decoders work with every model, not only with PDD.
+- `serve` and `update` are not available. Use `worker` and `say`, and take new versions from Releases.
+- A process without a window is kept out of Windows 11's efficiency mode, which made it slower.
+- The work is split a little differently, so the same seed gives a different take than on Linux.
+- **Tested on a single machine: an i9-14900K on Windows 11.** Other AVX2 CPUs and CPUs with AVX-512 have not been tested.
+
+## Building it yourself
+
+Run these two lines with the Visual Studio 2022 C++ build tools and CMake:
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+cmake --build build-win --config Release
+```
+
+The code is under the Apache License 2.0 ([LICENSE](LICENSE)). See the page of each model and decoder for its terms.
+
+---
+
+**Below is the README of the original irodori-cpu 0.2.1.** Its installation and Muse sections are for Linux and macOS; on Windows, follow the instructions above. The commands and options are the same except for `serve` and `update`.
+
 <p align="center"><img src="docs/images/banner.png" alt="irodori-cpu" width="768"></p>
 
 <p align="center">
@@ -18,71 +98,6 @@
 <p align="center">
   <a href="README.md">日本語</a> · English
 </p>
-
-## About this fork (Windows)
-
-This is a fork of [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) that runs on Windows. It is not official and not affiliated with the original repository. Please send questions about the Windows build to this repository, not to the original one.
-
-- **Runs natively on Windows (MSVC).** No WSL needed.
-- **Uses AVX2, FMA and F16C on CPUs without AVX-512.** The Windows build uses AVX-VNNI for `int8` when available. Otherwise it uses AVX2 integer instructions.
-- **Merges upstream 0.2.0.** The AVX2 kernels are now upstream's. Only the `int8` products are rewritten so that MSVC keeps their sums in registers. The Windows build alone changes how many channels the codec takes through the DFT and how long its last chunks are, as measured on an i9-14900K (see "Precision" in [docs/options.md](docs/options.md)). The same seed gives a different take than earlier Windows builds and than Linux builds.
-- **`serve` and `update` are not available on Windows.** `serve` is written for POSIX sockets. Use `worker` and `say`.
-- **Handles windowless processes.** Windows 11 efficiency mode (EcoQoS) can slow these processes down. `worker`, `say` and `voice` opt out of it.
-- **Tested on a single machine: an i9-14900K on Windows 11.** Other AVX2 CPUs should work but have not been tested. This fork has not tested the Linux build or CPUs with AVX-512 either.
-
-### Usage
-
-Unzip `irodori-cpu-windows-x64-*.zip` from [Releases](https://github.com/willailora/irodori-cpu/releases) and run `irodori-cpu.exe`. The Visual C++ Redistributable is not needed. Use it as in [Quick start](#quick-start) below (`update` and `serve` are not available on Windows). Models are fetched into `%LOCALAPPDATA%\speech.cpp\models` with the curl that ships with Windows 10 and later.
-
-To build it yourself, run these two lines with the Visual Studio 2022 C++ build tools and CMake:
-
-```powershell
-cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build-win --config Release
-```
-
-### Speed on an i9-14900K
-
-We compared the previous release `v0.1.1-win.1` (d1805b9) with `v0.1.7-win.1`, which merges upstream 0.1.7, on a Core i9-14900K with v5-Small-MF Q8_0, a voice file, seed 1 and 32 threads on 2026-12-15. Each worker read the short and long texts twice. We timed the second reading of each text and alternated the two builds for three rounds. Times are medians and exclude loading the model and saving the WAV.
-
-| Text | Steps | Precision | 0.1.1-win.1 | 0.1.7-win.1 | Speed-up | RTFx in 0.1.7-win.1 |
-|---|---:|---|---:|---:|---:|---:|
-| Long (20.68 s) | 8 | `int8` | 5.045 s | 2.755 s | 1.83x | 7.505 |
-| Short (3.84 s) | 8 | `int8` | 1.464 s | 0.768 s | 1.91x | 4.999 |
-| Long (20.68 s) | 8 | `f32` | 6.667 s | 5.403 s | 1.23x | 3.828 |
-| Short (3.84 s) | 8 | `f32` | 1.926 s | 1.282 s | 1.50x | 2.996 |
-| Long (20.68 s) | 4 | `int8` | 3.317 s | 1.938 s | 1.71x | 10.672 |
-| Short (3.84 s) | 4 | `int8` | 0.975 s | 0.514 s | 1.90x | 7.468 |
-
-The peak working set for the long text at 8 steps fell from 2.67 to 1.42 GiB at `int8` and from 3.08 to 1.95 GiB at `f32`. RTFx is seconds of speech per second of processing. [AGENTS.md](AGENTS.md) records the builds and measurements.
-
-For longer texts we recommend `--steps 8`. In an earlier listening test, noise appeared in the second half of a 20-second utterance at 4 steps.
-
-#### With upstream 0.2.0
-
-We compared `v0.1.7-win.1` with the build that merges upstream 0.2.0 on the same Core i9-14900K on 2026-12-17, under the conditions of the table above, at 8 steps and `int8` only. Times change with the machine's other load from day to day, so they are not comparable with the table above.
-
-| Text | 0.1.7-win.1 | 0.2.0 | Speed-up | RTFx in 0.2.0 | Time to the first audio |
-|---|---:|---:|---:|---:|---:|
-| Long (20.68 s) | 2.470 s | 2.352 s | 1.05x | 8.792 | 2.450 s to 1.891 s |
-| Short (3.84 s) | 0.703 s | 0.653 s | 1.08x | 5.880 | 0.700 s to 0.606 s |
-
-The peak working set fell from 1.41 to 1.10 GiB for the long text and from 1.35 to 0.93 GiB for the short one. Making a voice file from a 42.6 s recording with `voice` fell from 10.7 s to 3.0 s. The 0.2.0 worker sends audio as it is decoded, before the whole sentence is done.
-
-#### Windows changes over time
-
-The before and after measurements are from 2026-12-12. The last column uses the 2026-12-15 measurements above. Use the table above for a comparison under identical conditions.
-
-| Test | Before the change | After the change (0.1.1-win.1) | 0.1.7-win.1 |
-|---|---|---|---|
-| 4.52 s of audio, 4 steps, `f32`, 8 threads | 143 s (plain) | 3.6 s (AVX2) | Not measured |
-| Long text, 8 steps, `f32` | 11.8 s | 6.7 s | 5.403 s |
-| Long text, 8 steps, `int8` | 11.3 s | 4.7 s | 2.755 s |
-| Peak memory, `f32` | 4.0 GiB | 3.1 GiB | 1.95 GiB |
-| Windowless process | 1.5 to 2 times slower | Same speed as with a window | EcoQoS opt-out retained |
-
----
-
 
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
@@ -113,13 +128,6 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 When a new release is out, `irodori-cpu update` installs it. Releases are signed, and `update` checks the signature before it replaces anything; when it does not hold, it stops and changes nothing. install.sh checks the same signature when the system has ssh-keygen. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`. From 0.1.3 or earlier, run `update` once; the updates after it check the signature.
 
 On ARM it runs on kernels written for each CPU's instructions, fastest on an Apple M4 or later, which has SME2. On an x86 CPU without AVX-512 it runs on kernels written for AVX2: on two cores of a Zen 3, v5-Small-MF made about 2 seconds of speech a second at `int8`. It runs without AVX2 too, about 10 times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
-
-On Windows x64, use the Visual Studio 2022 C++ Build Tools and CMake. Run these commands in PowerShell to build `build-win\Release\irodori-cpu.exe`. Rebuild to upgrade, as `update` and `serve` are unavailable on Windows.
-
-```powershell
-cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build-win --config Release
-```
 
 ## Quick start
 
@@ -239,7 +247,7 @@ The PDD models and the distilled decoders were measured on the same VM at `int8`
 | PDD4, `--codec-decoder w384-48k` | 20.8 | 15.1 | 1.99% |
 | PDD2 | 15.2 | 10.7 | 1.41% |
 
-speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. `bf16` used AVX512_BF16 and `int8` used AVX512_VNNI. For AVX2, see [docs/options.md](docs/options.md) (in Japanese). [docs/accuracy.md](docs/accuracy.md) has the checks (in Japanese).
+speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. [docs/accuracy.md](docs/accuracy.md) has the checks against the official implementation (in Japanese).
 
 ## Documentation
 

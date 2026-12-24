@@ -1,4 +1,84 @@
-<!-- Modified in 2026 by willailora: added the section about the Windows fork. -->
+<!-- Written in 2026 by willailora for irodori-cpu-win. Below the line is upstream's README of 0.2.1. -->
+# irodori-cpu-win
+
+日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) v5 を、Windows の CPU だけで動かすプログラムです。GPU も WSL も Python も要りません。
+
+[nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を Windows で動くように移したものです。元のリポジトリは Windows に対応しない方針なので([ROADMAP](https://github.com/nyosegawa/irodori-cpu/blob/main/ROADMAP.md))、Windows 版として別に配っています。公式のものではなく、元のリポジトリとは関係ありません。Windows 版のことを元のリポジトリに問い合わせないでください。
+
+日本語 · [English](README.en.md)
+
+## 使い方
+
+1. [Releases](https://github.com/willailora/irodori-cpu-win/releases) から `irodori-cpu-win-*-x64.zip` を取り、好きな場所に展開します。インストールは要りません。
+2. 展開したフォルダーで PowerShell を開いて、次を実行します。初回だけ、モデル(約1.7 GB)と decoder(約37 MB)を取得します。
+
+```powershell
+.\irodori-cpu.exe say irodori-tts-v5-mf --voice none --steps 8 --codec-decoder fast-24k --text "明日の東京は晴れです。" -o out.wav
+```
+
+録音した声で読ませるときは、先に voice file を作ります。
+
+```powershell
+.\irodori-cpu.exe voice me.wav me.voice.gguf
+.\irodori-cpu.exe say irodori-tts-v5-mf --voice me.voice.gguf --steps 8 --codec-decoder fast-24k --text "明日の東京は晴れです。" -o out.wav
+```
+
+- 長い文には `--steps 8` をおすすめします。20秒ほどの文を既定の4手で読ませると、後半に音の乱れが出ました。
+- ほかのプログラムから続けて使うときは `worker` を使います([docs/worker.md](docs/worker.md))。モデルを読み込んだまま、1文ずつ受け付けます。
+- モデルは `%LOCALAPPDATA%\speech.cpp\models` に置きます。環境変数 `SPEECH_MODEL_DIR` で変えられます。取得には Windows に入っている curl を使います。
+
+## 音の作り方を選ぶ
+
+`--codec-decoder` で、最後に音声を作る部分(decoder)を選べます。どれもすべてのモデルで使えて、初めて使うときに自動で取得します。先に取っておくときは `irodori-cpu.exe pull 名前` を実行します。
+
+| 名前 | 音声 | 大きさ | 長い文 | 短い文 | |
+|---|---|---|---:|---:|---|
+| `original` | 48 kHz | モデルに入っている | 2.80秒 | 0.71秒 | 元の decoder。いちばん高い音まで残る |
+| `fast-24k` | 24 kHz | 37 MB | 1.98秒 | 0.59秒 | Irodori-TTS の作者 Aratako の Fast Decoder |
+| `w768-24k` | 24 kHz | 76 MB | 2.29秒 | 0.61秒 | DeNA の軽量版 |
+| `w384-24k` | 24 kHz | 25 MB | 2.06秒 | 0.56秒 | DeNA の軽量版で、いちばん小さい |
+
+時間は、下の「速さ」と同じ条件で20.68秒と3.84秒の音声を作るのにかかった秒数です。24 kHz の音声には、12 kHz より高い音が入りません。48 kHz の軽量版 `w768-48k` と `w384-48k` も選べます。
+
+`fast-24k` と `w384-24k` を作者が聞き比べたときは、違いがわかりませんでした。好きなほうを使ってください。
+
+## 速さ
+
+2026年12月25日に Core i9-14900K で、前のリリース `v0.1.7-win.1` と 0.2.1 を交互に3回ずつ測った中央値です。v5-Small-MF の Q8_0、8手、`int8`、32スレッドで、読み込みの時間は含みません。ほかのアプリも動いている PC で測りました。
+
+| | 0.1.7-win.1 | 0.2.1 | 0.2.1 と `fast-24k` |
+|---|---:|---:|---:|
+| 長い文(音声20.68秒) | 3.14秒 | 2.86秒 | 2.13秒 |
+| 短い文(音声3.84秒) | 0.85秒 | 0.80秒 | 0.61秒 |
+| メモリーの最大(長い文) | 1.41 GiB | 1.10 GiB | 0.87 GiB |
+
+これまでの版の測定と、Windows 版だけで変えた計算の記録は [docs/windows.md](docs/windows.md)(英語)にあります。
+
+## 元の irodori-cpu との違い
+
+- Windows(MSVC)でビルドした exe 1つで動きます。Visual C++ の再頒布パッケージは要りません。
+- AVX2、FMA、F16C のある64ビットの CPU が要ります。AVX-VNNI があれば `int8` で使います。
+- DeNA の軽量版の decoder 4つを、PDD だけでなくどのモデルでも選べます。
+- `serve` と `update` は使えません。`worker` と `say` を使ってください。新しい版は Releases から入れ直します。
+- 窓のないプロセスから動かしても、Windows 11 の効率モードで遅くならないようにしています。
+- 計算の分け方が少し違うので、同じ乱数の種でも、Linux 版とは別のテイクになります。
+- **確かめたのは i9-14900K(Windows 11)の1台だけです。** ほかの AVX2 の CPU や、AVX-512 のある CPU では確かめていません。
+
+## 自分でビルドする
+
+Visual Studio 2022 の C++ ビルドツールと CMake で、次の2行を実行します。
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+cmake --build build-win --config Release
+```
+
+コードは Apache License 2.0 です([LICENSE](LICENSE))。モデルと decoder の利用条件は、それぞれの配布ページを見てください。
+
+---
+
+**ここから下は、元の irodori-cpu 0.2.1 の README です。** インストールの方法と Muse の説明は Linux と macOS のもので、Windows では上の説明を使ってください。コマンドとオプションは、`serve` と `update` のほかは同じです。
+
 <p align="center"><img src="docs/images/banner.png" alt="irodori-cpu" width="768"></p>
 
 <p align="center">
@@ -18,71 +98,6 @@
 <p align="center">
   日本語 · <a href="README.en.md">English</a>
 </p>
-
-## このフォークについて（Windows 版）
-
-これは [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を Windows で動かすためのフォークです。公式のものではなく、元のリポジトリとは関係ありません。Windows 版についての問い合わせは、元のリポジトリではなく、このリポジトリへお願いします。
-
-- **Windows(MSVC)でそのまま動きます。** WSL は要りません。
-- **AVX-512 のない CPU でも AVX2・FMA・F16C を使えます。** `int8` では AVX-VNNI があれば使い、なければ AVX2 の整数演算を使います。
-- **元の0.2.0を取り込みました。** AVX2 のカーネルは元のリポジトリのものに替え、`int8` の積だけ、MSVC でも和をレジスタに置くように書き直しています。codec で離散フーリエ変換を使うチャンネル数と、最後の部分を分ける区間の長さは、i9-14900K で測って Windows 版だけ変えました([docs/options.md](docs/options.md) の「精度」)。同じ乱数の種でも、以前の Windows 版や Linux のビルドとは別のテイクになります。
-- **`serve` と `update` は Windows では使えません。** `serve` は POSIX のソケットで書かれているためです。`worker` と `say` を使ってください。
-- **窓のないプロセスからの実行にも対応しています。** Windows 11 の効率モード(EcoQoS)で速度が落ちることがあるため、`worker`・`say`・`voice` はそれを外します。
-- **確かめたのは i9-14900K(Windows 11)の1台だけです。** ほかの AVX2 の CPU でも動くはずですが、確かめていません。Linux のビルドと、AVX-512 のある CPU での動きも、このフォークでは確かめていません。
-
-### 使い方
-
-[Releases](https://github.com/willailora/irodori-cpu/releases) の `irodori-cpu-windows-x64-*.zip` を展開して、`irodori-cpu.exe` を使います。Visual C++ の再頒布パッケージは要りません。使い方は下の[クイックスタート](#クイックスタート)と同じです(Windows では `update` と `serve` は使えません)。モデルは `%LOCALAPPDATA%\speech.cpp\models` に取得します(Windows 10 以降に入っている curl を使います)。
-
-自分でビルドするときは、Visual Studio 2022 の C++ ビルドツールと CMake で次の2行を実行します。
-
-```powershell
-cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build-win --config Release
-```
-
-### i9-14900K での速さ
-
-2026年12月15日に Core i9-14900K で、前のリリース `v0.1.1-win.1`(d1805b9)と、元の0.1.7を取り込んだ `v0.1.7-win.1` を比べました。v5-Small-MF の Q8_0 と voice file を使い、乱数の種を1、スレッド数を32にしました。短い文と長い文を worker にそれぞれ2回ずつ読ませ、2回目の時間を測りました。新旧を交互に3回ずつ測った中央値です。モデルの読み込みと WAV の保存は含みません。
-
-| 文 | 手数 | 精度 | 0.1.1-win.1 | 0.1.7-win.1 | 速さ | 0.1.7-win.1 の RTFx |
-|---|---:|---|---:|---:|---:|---:|
-| 長文(音声20.68秒) | 8 | `int8` | 5.045秒 | 2.755秒 | 1.83倍 | 7.505 |
-| 短文(音声3.84秒) | 8 | `int8` | 1.464秒 | 0.768秒 | 1.91倍 | 4.999 |
-| 長文(音声20.68秒) | 8 | `f32` | 6.667秒 | 5.403秒 | 1.23倍 | 3.828 |
-| 短文(音声3.84秒) | 8 | `f32` | 1.926秒 | 1.282秒 | 1.50倍 | 2.996 |
-| 長文(音声20.68秒) | 4 | `int8` | 3.317秒 | 1.938秒 | 1.71倍 | 10.672 |
-| 短文(音声3.84秒) | 4 | `int8` | 0.975秒 | 0.514秒 | 1.90倍 | 7.468 |
-
-長文を8手で読んだときの作業セットの最大値は、`int8` で 2.67 GiB から 1.42 GiB に、`f32` で 3.08 GiB から 1.95 GiB になりました。RTFx は1秒で作れる音声の秒数です。比べた版と測定結果は [AGENTS.md](AGENTS.md) にあります。
-
-長文には `--steps 8` をおすすめします。以前の試聴では、20秒ほどの文を4手で読ませると、後半に音の乱れが出ました。
-
-#### 0.2.0 を取り込んだ版
-
-2026年12月17日に同じ Core i9-14900K で、`v0.1.7-win.1` と、元の0.2.0を取り込んだ版を比べました。条件と測り方は上の表と同じで、8手の `int8` だけを測りました。時間はその日のほかの負荷で変わるので、上の表の数字とは直接比べられません。
-
-| 文 | 0.1.7-win.1 | 0.2.0 | 速さ | 0.2.0 の RTFx | 最初の音が出るまで |
-|---|---:|---:|---:|---:|---:|
-| 長文(音声20.68秒) | 2.470秒 | 2.352秒 | 1.05倍 | 8.792 | 2.450秒 → 1.891秒 |
-| 短文(音声3.84秒) | 0.703秒 | 0.653秒 | 1.08倍 | 5.880 | 0.700秒 → 0.606秒 |
-
-作業セットの最大値は、長文で 1.41 GiB から 1.10 GiB に、短文で 1.35 GiB から 0.93 GiB になりました。`voice` で42.6秒の録音から voice file を作る時間は、10.7秒から3.0秒になりました。0.2.0の worker は、文全体ができる前に、できたところから音声を送ります。
-
-#### Windows の変更の前と後
-
-「変更前」と「変更後」は2026年12月12日の測定です。右端には12月15日の結果を載せました。同じ条件での新旧の比較には上の表を使ってください。
-
-| 測ったもの | 変更前 | 変更後(0.1.1-win.1) | 0.1.7-win.1 |
-|---|---|---|---|
-| 音声4.52秒・4手・`f32`・8スレッド | 143秒(汎用) | 3.6秒(AVX2) | 未測定 |
-| 長文・8手・`f32` | 11.8秒 | 6.7秒 | 5.403秒 |
-| 長文・8手・`int8` | 11.3秒 | 4.7秒 | 2.755秒 |
-| メモリの山(`f32`) | 4.0 GiB | 3.1 GiB | 1.95 GiB |
-| 窓のないプロセスから動かしたとき | 1.5〜2倍遅い | 窓のあるときと同じ | 効率モードを外す処理を継続 |
-
----
-
 
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
@@ -113,13 +128,6 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 新しい版が出たら `irodori-cpu update` で更新します。リリースには署名が付いていて、`update` は署名を確かめてから入れ替えます。署名が合わなければ、何も変えずに止まります。install.sh も、ssh-keygen があれば同じ署名を確かめます。鍵の指紋は `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` と `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI` です。0.1.3 以前を使っている場合は、一度 `update` すると、その次の更新から署名が確かめられるようになります。
 
 ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで動きます。いちばん速いのは SME2 のある Apple M4 以降です。x86 で AVX-512 のない CPU でも、AVX2 があればそのためのカーネルで動きます。Zen 3 の2コアでは、v5-Small-MF が `int8` で1秒あたり約2秒分の音声を作りました。AVX2 もない CPU でも動きますが、10倍ほど遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
-
-Windows x64 では、Visual Studio 2022 の C++ ビルドツールと CMake を使います。PowerShell で次の2行を実行すると、`build-win\Release\irodori-cpu.exe` ができます。Windows では `update` と `serve` は使えないので、更新するときもビルドします。
-
-```powershell
-cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build-win --config Release
-```
 
 ## クイックスタート
 
@@ -239,7 +247,7 @@ PDD の2つと蒸留した decoder も、同じ VM で `int8` にして測りま
 | PDD4、`--codec-decoder w384-48k` | 20.8 | 15.1 | 1.99% |
 | PDD2 | 15.2 | 10.7 | 1.41% |
 
-同じ CPU で speech.cpp の worker を動かすと、v5-Small-MF は0.374、v5-Small の40ステップは0.094でした。`bf16` と `int8` にはそれぞれ AVX512_BF16 と AVX512_VNNI を使いました。AVX2 での計算方法は [docs/options.md](docs/options.md) にあります。照合の結果は [docs/accuracy.md](docs/accuracy.md) にあります。
+同じ CPU で speech.cpp の worker を動かすと、v5-Small-MF は0.374、v5-Small の40ステップは0.094でした。公式の実装との照合の結果は [docs/accuracy.md](docs/accuracy.md) にあります。
 
 ## ドキュメント
 
