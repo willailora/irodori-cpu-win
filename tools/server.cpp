@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 #include "server.h"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ struct Model {
     Synthesizer & lane(int i) { return i == 0 ? synth : *lanes[(size_t) i - 1]; }
 
     Model(const std::string & argument, const CommandLine & o, const Kernels & kernels)
-        : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory, o.fast_path), options(file, synth),
+        : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory, o.decoders), options(file, synth),
           defaults(flag_values(o, options, true)), id(catalog_name(synth)) {
         if (synth.sample_rate() != 48000) throw std::runtime_error("serve takes a 48 kHz model");
         voices.emplace("none", Voice{});
@@ -271,7 +272,7 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     const uint64_t seed = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
     auto request = model.options.request(input, values, seed);
     request.preceding = preceding;
-    request.native_rate = rate == 24000 && request.decoder == kFastDecoder;
+    request.native_rate = rate == model.synth.decoder_rate(request.decoder);
     SpeechOutput output(reply, format, rate, stream == "sse", request.seed, request.native_rate);
     if (!turn.wait()) return;
     // With --parallel each slot runs on its own group of threads; alone, on the process's.

@@ -1,7 +1,9 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 #pragma once
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -32,10 +34,13 @@ std::string info_name(const Gguf & model, const Synthesizer & synth);
 // fetched first unless it is in the model folder.
 std::string model_file(const std::string & argument);
 
-// Empty when not yet installed and fetch is false.
-std::filesystem::path fast_decoder_file(bool fetch);
+// The file of one of separate_decoders(); empty when not yet installed and fetch is false.
+std::filesystem::path decoder_file(const std::string & name, bool fetch);
 
-// Fetches NAME[:TYPE] or fast-24k unless it is in the model folder, and returns its path.
+// The files of separate_decoders() at hand by name, `wanted` (or none of them) fetched first.
+std::map<std::string, std::string> decoder_files(const std::string & wanted);
+
+// Fetches NAME[:TYPE] or a decoder unless it is in the model folder, and returns its path.
 std::filesystem::path pull(const std::string & name);
 
 // speech.cpp's model folder, which the two share: SPEECH_MODEL_DIR, or speech.cpp/models in the user's cache folder.

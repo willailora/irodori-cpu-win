@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 // The commands worker, say and serve.
 //
 //   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
@@ -154,16 +155,20 @@ std::string command_line_json() {
            "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
 }
 
-int options_command(const CommandLine & o, const Options & options, const std::string & name, bool can_fetch_fast) {
+int options_command(const CommandLine & o, const Options & options, const std::string & name, const std::vector<std::string> & fetchable) {
     bool as_json = false;
     for (const auto & [name, value] : o.flags) {
         if (name != "json" || !value.empty()) throw std::runtime_error("options takes MODEL and --json alone, not --" + name);
         as_json = true;
     }
+    std::string names, listed;
+    for (const std::string & decoder : fetchable) {
+        names += (names.empty() ? "" : ", ") + decoder;
+        listed += (listed.empty() ? "" : ",") + json_string(decoder);
+    }
     if (as_json) {
         std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s,\"downloadable_codec_decoders\":[%s]}\n",
-                    json_string(name).c_str(), options.json().c_str(), command_line_json().c_str(),
-                    can_fetch_fast ? json_string(kFastDecoder).c_str() : "");
+                    json_string(name).c_str(), options.json().c_str(), command_line_json().c_str(), listed.c_str());
         return 0;
     }
     std::printf("%s takes these options in a request, and in worker and say as --name, with - for _:\n", name.c_str());
@@ -184,7 +189,7 @@ int options_command(const CommandLine & o, const Options & options, const std::s
         }
         std::printf("  %-26s %-6s %-14s %s\n", l.name.c_str(), l.type.c_str(), l.default_value.c_str(), range.c_str());
     }
-    if (can_fetch_fast) std::printf("Run irodori-cpu pull %s to add --codec-decoder %s.\n", kFastDecoder, kFastDecoder);
+    if (!names.empty()) std::printf("--codec-decoder also takes these, which it fetches at the first use (irodori-cpu pull NAME fetches one): %s\n", names.c_str());
     const Precisions run = CommandLine{}.precision;
     std::printf("and these on the command line:\n"
                 "  --threads N                %d (%s)\n"
@@ -242,19 +247,29 @@ int serve(int argc, char ** argv) {
             std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                          threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
         }
-        const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
-            return f.first == "codec_decoder" && f.second == kFastDecoder;
-        });
-        o.fast_path = fast_decoder_file(fast && command != "options").u8string();
-        if (command == "serve") return run_server(o, kernels);
+        std::string wanted;
+        for (const auto & [name, value] : o.flags) {
+            if (name == "codec_decoder" && command != "options") wanted = value;
+        }
+        if (command == "serve") {
+            // The PDD files hold the two at 48 kHz, so serve, whose models are read later, fetches those by pull alone.
+            o.decoders = decoder_files(wanted == "w768-48k" || wanted == "w384-48k" ? "" : wanted);
+            return run_server(o, kernels);
+        }
         const Gguf model(model_file(o.model));
+        const std::vector<std::string> held = codec_decoders(model);
+        o.decoders = decoder_files(std::find(held.begin(), held.end(), wanted) == held.end() ? wanted : "");
         if (command == "options") {
             // A low-memory synthesizer packs nothing; the options need only the file's keys.
-            const Synthesizer synth(model, kernels, o.precision, true, o.fast_path);
-            return options_command(o, Options(model, synth), info_name(model, synth),
-                                   o.fast_path.empty() && synth.supports_fast_decoder());
+            const Synthesizer synth(model, kernels, o.precision, true, o.decoders);
+            std::vector<std::string> fetchable;
+            for (const std::string & name : separate_decoders()) {
+                const auto & here = synth.decoders();
+                if (synth.takes_separate_decoders() && std::find(here.begin(), here.end(), name) == here.end()) fetchable.push_back(name);
+            }
+            return options_command(o, Options(model, synth), info_name(model, synth), fetchable);
         }
-        Synthesizer synth(model, kernels, o.precision, o.low_memory, o.fast_path);
+        Synthesizer synth(model, kernels, o.precision, o.low_memory, o.decoders);
         const Options options(model, synth);
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);
     } catch (const std::exception & e) {

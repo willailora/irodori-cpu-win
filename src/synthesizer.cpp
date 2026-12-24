@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 #include "synthesizer.h"
 
 #include <algorithm>
@@ -76,9 +77,10 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
     entries[key] = std::move(value);
 }
 
-Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory, std::string fast_path)
+Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory,
+                         const std::map<std::string, std::string> & decoders)
     : m_(model), k_(kernels), dit_k_(kernels_at(kernels, p.dit, p.attention)), codec_k_(kernels_at(kernels, p.codec)),
-      low_memory_(low_memory), text_(model, kernels, low_memory), fast_path_(std::move(fast_path)) {
+      low_memory_(low_memory), text_(model, kernels, low_memory) {
     decoders_ = codec_decoders(m_);
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
@@ -87,7 +89,13 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     if (std::find(decoders_.begin(), decoders_.end(), kFastDecoder) != decoders_.end())
         throw std::runtime_error("fast-24k is reserved for the separate LFM decoder");
-    if (!fast_path_.empty() && supports_fast_decoder()) decoders_.push_back(kFastDecoder);
+    for (const std::string & name : separate_decoders()) {
+        const auto it = decoders.find(name);
+        if (it == decoders.end() || !takes_separate_decoders() || std::find(decoders_.begin(), decoders_.end(), name) != decoders_.end()) continue;
+        if (name == kFastDecoder) fast_path_ = it->second;
+        else files_.emplace(name, open_distilled(it->second, name));
+        decoders_.push_back(name);
+    }
     speaker_dim_ = (int64_t) m_.u64("irodori-tts.speaker.dim");
     tail_.window = (int) m_.u64("irodori-tts.tail.window");
     tail_.std_threshold = (float) m_.f64("irodori-tts.tail.std_threshold");
@@ -119,7 +127,7 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
 
 Synthesizer::Synthesizer(const Synthesizer & base)
     : m_(base.m_), k_(base.k_), dit_k_(base.dit_k_), codec_k_(base.codec_k_), low_memory_(base.low_memory_), text_(base.text_),
-      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_), fast_path_(base.fast_path_),
+      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_), files_(base.files_), fast_path_(base.fast_path_),
       sampler_config_(base.sampler_config_), length_limits_(base.length_limits_), sample_rate_(base.sample_rate_),
       codec_hop_(base.codec_hop_), tail_(base.tail_),
       caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
@@ -164,6 +172,7 @@ Voice Synthesizer::load_voice(const std::string & path) const {
 }
 
 Codec & Synthesizer::codec(const std::string & name) {
+    if (const auto it = files_.find(name); it != files_.end()) return distilled_.try_emplace(name, it->second, codec_k_, name).first->second;
     if (name != kOwnDecoder) return distilled_.try_emplace(name, m_, codec_k_, name).first->second;
     if (!codec_) codec_.emplace(m_, codec_k_);
     return *codec_;
@@ -419,15 +428,18 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         return out;
     }
     Codec & codec = this->codec(r.decoder);
+    // A 24 kHz decoder's audio goes out as it is decoded where 24 kHz is taken; the conversion to 48 kHz takes the whole.
+    const bool half = codec.hop() * 2 == codec_hop_, convert = half && !r.native_rate;
+    const int64_t wanted = half ? (samples + 1) / 2 : samples;
     const int64_t skip = context * codec.hop();
     int64_t sent = 0, skipped = 0;
     Codec::Emit emit;
-    if (send) {
+    if (send && !convert) {
         emit = [&](const float * p, int64_t n) {
             const int64_t drop = std::min(n, skip - skipped);
             skipped += drop;
             p += drop;
-            n = std::min(n - drop, samples - sent);
+            n = std::min(n - drop, wanted - sent);
             if (n > 0) send(p, n);
             sent += std::max<int64_t>(n, 0);
         };
@@ -440,9 +452,13 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         distilled_.clear();
         trim_memory();
     }
-    out.codec_seconds = seconds_since(t0);
     if (r.cancelled && r.cancelled()) return {};
-    out.samples.resize((size_t) samples);
+    out.samples.resize((size_t) wanted);
+    if (convert) {
+        out.samples = upsample_24k(out.samples, (size_t) samples);
+        if (send) send(out.samples.data(), samples);
+    }
+    out.codec_seconds = seconds_since(t0);
     scope.reset();
     return out;
 }

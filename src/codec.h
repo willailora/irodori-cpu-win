@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 #pragma once
 
 #include <functional>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "codec-conv.h"
+#include "decoder-file.h"
 #include "gguf.h"
 #include "kernels.h"
 
@@ -20,11 +22,13 @@ std::vector<std::string> codec_decoders(const Gguf & model);
 
 /**
  * A decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. The distilled ones
- * have the layers and the rates of the codec's own with fewer channels.
+ * have the layers of the codec's own with fewer channels, and two of DeNA's four give 24 kHz.
  */
 class Codec {
 public:
     Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder = kOwnDecoder);
+    /** A distilled decoder in a file of its own, which must outlive this. */
+    Codec(const DistilledFile & file, const Kernels & kernels, const std::string & decoder);
     Codec(const Codec & other);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
@@ -48,6 +52,8 @@ public:
     int sample_rate() const { return sample_rate_; }
 
 private:
+    Codec(const Gguf & file, const Kernels & kernels, const std::string & decoder, int hop, int sample_rate, std::vector<int64_t> rates);
+
     struct SnakeParams {
         std::vector<float> alpha, inv_alpha;
     };

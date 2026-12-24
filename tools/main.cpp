@@ -28,7 +28,7 @@ const char * kUsage =
 #endif
     "  say MODEL --text TEXT -o OUT.wav speaks a text into a WAVE file\n"
     "  options MODEL [--json]           lists the options a request and the command line take\n"
-    "  pull NAME[:TYPE]...              fetches models or fast-24k and prints their paths\n"
+    "  pull NAME[:TYPE]...              fetches models or decoders (fast-24k, w384-24k, ...)\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
 #ifndef _WIN32

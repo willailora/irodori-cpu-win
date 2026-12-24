@@ -36,11 +36,15 @@ Codec::Codec(const Codec & other)
       weights_(other.weights_) {}
 
 Codec::Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder)
-    : m_(model), k_(kernels), prefix_(decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + decoder + ".") {
-    latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
-    hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
-    sample_rate_ = (int) m_.u64("speech.sample_rate");
-    rates_ = m_.ints("irodori-tts.codec.decoder_rates");
+    : Codec(model, kernels, decoder, (int) model.u64("irodori-tts.codec.hop_length"), (int) model.u64("speech.sample_rate"),
+            model.ints("irodori-tts.codec.decoder_rates")) {}
+
+Codec::Codec(const DistilledFile & file, const Kernels & kernels, const std::string & decoder)
+    : Codec(*file.file, kernels, decoder, file.hop, file.sample_rate, file.rates) {}
+
+Codec::Codec(const Gguf & file, const Kernels & kernels, const std::string & decoder, int hop, int sample_rate, std::vector<int64_t> rates)
+    : m_(file), k_(kernels), prefix_(decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + decoder + "."),
+      latent_dim_((int) file.u64("irodori-tts.latent_dim")), hop_(hop), sample_rate_(sample_rate), rates_(std::move(rates)) {
     int64_t product = 1;
     for (int64_t r : rates_) {
         if (r % 2 != 0) throw std::runtime_error("the decoder's rates must be even, as its transposed convolutions pad by half");

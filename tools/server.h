@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for DeNA's decoders with every model; see the Windows section of README.md.
 #pragma once
 
 #include <algorithm>
@@ -11,7 +12,8 @@
 namespace irodori {
 
 struct CommandLine {
-    std::string model, text, out, voice, original_audio, fast_path;
+    std::string model, text, out, voice, original_audio;
+    std::map<std::string, std::string> decoders;  // the files of the decoders at hand by name
     std::map<std::string, std::string> voices;
     std::vector<std::pair<std::string, std::string>> flags;
     int threads = 0;

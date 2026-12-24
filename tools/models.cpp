@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
@@ -20,6 +21,7 @@
 #include <unistd.h>
 #endif
 
+#include "decoder-file.h"
 #include "fast-decoder.h"
 #include "gguf-writer.h"
 #include "process.h"
@@ -204,20 +206,25 @@ fs::path model_dir() {
 #endif
 }
 
+namespace {
+
+// Local GGUF files can run without a cache directory, even with HOME (LOCALAPPDATA on Windows) unset.
+bool has_model_dir() {
+    const fs::path chosen = environment("SPEECH_MODEL_DIR");
+#ifdef _WIN32
+    return chosen.empty() ? !environment("LOCALAPPDATA").empty() : chosen.is_absolute();
+#else
+    return chosen.empty() ? !environment("HOME").empty() : chosen.is_absolute();
+#endif
+}
+
 // The checkpoint stores each tensor uncompressed, with a ZIP header and padding between
 // records. Fetch only the decoder, and verify the exact range before interpreting any bytes.
 fs::path fast_decoder_file(bool fetch) {
     constexpr auto digest = "33e334342605e2ae3374aea0a0da0b47a51da34c9f883fe07278762a8584db35";
     constexpr auto url = "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder/resolve/"
                          "07a777cadedefe89c69a542abf3299b9f90e98c0/weights.pth";
-    // Local GGUF files can run without a cache directory, even with HOME (LOCALAPPDATA on Windows) unset.
-#ifdef _WIN32
-    constexpr auto home = "LOCALAPPDATA";
-#else
-    constexpr auto home = "HOME";
-#endif
-    const auto chosen = environment("SPEECH_MODEL_DIR");
-    if (!fetch && (chosen.empty() ? environment(home).empty() : !chosen.is_absolute())) return {};
+    if (!fetch && !has_model_dir()) return {};
     const fs::path path = model_dir() / "Aratako--Semantic-DACVAE-Japanese-32dim-Fast-Decoder" / digest / "fast-24k.gguf";
     std::error_code error;
     if (fs::is_regular_file(path, error)) return path;
@@ -255,8 +262,143 @@ fs::path fast_decoder_file(bool fetch) {
     return path;
 }
 
+constexpr char kDistilledUrl[] = "https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder";
+
+// DeNA's distilled decoders as they published them: one safetensors file each, of F32 tensors.
+struct Distilled {
+    const char * name;
+    int width, sample_rate;
+    uint64_t size;
+    const char * sha256;
+};
+
+constexpr Distilled kDistilled[] = {
+    {"w768-24k", 768, 24000, 75885564, "e641adf608fa26b55074c3eea7e713e8987d0cd1d5ce23e46b74f823033ba28d"},
+    {"w384-24k", 384, 24000, 24596068, "a98f9ec9cfe69da02fd3bd514d5e0d84deabd20798e9bcdff5a2685dbf72992e"},
+    {"w768-48k", 768, 48000, 76475388, "92759e9fa37aa76af53c8c7d7c0267279af1edf7a513bef1258d45a17414dfa0"},
+    {"w384-48k", 384, 48000, 24743524, "34bd29b01a67569952a1726b25d77bdc1575dd5c235c22763074f935f316d912"},
+};
+
+// Rewrites a published file, whose SHA-256 has been checked, into the names and the order that Codec reads: weights
+// [width, out, in], and each snake's 1 / alpha beside its alpha. The header is JSON of a known form, so it is searched.
+void convert_distilled(const Distilled & d, const fs::path & from, const fs::path & to) {
+    std::string bytes(d.size, '\0');
+    std::ifstream in(from, std::ios::binary);
+    if (!in.read(bytes.data(), (std::streamsize) bytes.size())) throw std::runtime_error("cannot read " + from.u8string());
+    uint64_t length = 0;
+    std::memcpy(&length, bytes.data(), sizeof length);
+    if (length > bytes.size() - sizeof length) throw std::runtime_error(from.u8string() + " is not a safetensors file");
+    const std::string header = bytes.substr(sizeof length, length);
+    const char * data = bytes.data() + sizeof length + length;
+    const uint64_t left = bytes.size() - sizeof length - length;
+    const auto take = [&](const std::string & name, uint64_t elements) {
+        const size_t at = header.find("\"" + name + "\":{");
+        const std::string key = "\"data_offsets\":[";
+        const size_t offsets = at == std::string::npos ? at : header.find(key, at);
+        if (offsets == std::string::npos) throw std::runtime_error(std::string(d.name) + " has no tensor " + name);
+        const uint64_t begin = std::strtoull(header.c_str() + offsets + key.size(), nullptr, 10);
+        if (begin > left || elements * sizeof(float) > left - begin) throw std::runtime_error(std::string(d.name) + "'s " + name + " runs past the file");
+        std::vector<float> v(elements);
+        std::memcpy(v.data(), data + begin, elements * sizeof(float));
+        return v;
+    };
+
+    GgufWriter w;
+    w.str("general.architecture", kDistilledArchitecture);
+    w.str("general.name", d.name);
+    w.str("general.license", "mit");
+    w.str("general.source.url", kDistilledUrl);
+    w.u32("speech.sample_rate", (uint32_t) d.sample_rate);
+    w.u32("irodori-tts.latent_dim", 32);
+    const std::string prefix = "codec.distilled." + std::string(d.name) + ".";
+    const auto snake = [&](const std::string & from_name, const std::string & name, int channels) {
+        std::vector<float> alpha = take(from_name + ".alpha", channels);
+        w.tensor(prefix + name + ".alpha", alpha.data(), channels);
+        for (float & a : alpha) a = 1.0f / (a + 1e-9f);
+        w.tensor(prefix + name + ".inv_alpha", alpha.data(), channels);
+    };
+    const auto conv = [&](const std::string & from_name, const std::string & name, int64_t cin, int64_t cout, int64_t k, bool up = false) {
+        // Published as [out, in, width], and a transposed convolution as [in, out, width].
+        const std::vector<float> v = take(from_name + ".weight", cin * cout * k);
+        std::vector<float> t(v.size());
+        for (int64_t j = 0; j < k; j++) {
+            for (int64_t o = 0; o < cout; o++) {
+                for (int64_t i = 0; i < cin; i++) t[(j * cout + o) * cin + i] = v[(up ? i * cout + o : o * cin + i) * k + j];
+            }
+        }
+        w.tensor(prefix + name + ".weight", t.data(), cin, cout, k);
+        w.tensor(prefix + name + ".bias", take(from_name + ".bias", cout).data(), cout);
+    };
+    conv("projection", "in_proj", 32, 1024, 1);
+    conv("intro", "conv_in", 1024, d.width, 7);
+    int c = d.width;
+    const std::vector<int64_t> rates = distilled_rates(d.sample_rate);
+    for (size_t b = 0; b < rates.size(); b++) {
+        const std::string block = "blocks." + std::to_string(b) + ".", blk = "blk." + std::to_string(b);
+        snake(block + "0", blk + ".snake", c);
+        conv(block + "1", blk + ".up", c, c / 2, 2 * rates[b], true);
+        c /= 2;
+        for (int j = 0; j < 3; j++) {
+            const std::string layers = block + std::to_string(j + 2) + ".layers.", res = blk + ".res." + std::to_string(j);
+            snake(layers + "0", res + ".snake1", c);
+            conv(layers + "1", res + ".conv1", c, c, 7);
+            snake(layers + "2", res + ".snake2", c);
+            conv(layers + "3", res + ".conv2", c, c, 1);
+        }
+    }
+    snake("post.0", "out_snake", c);
+    conv("post.1", "conv_out", c, 1, 7);
+    w.write(to.u8string());
+}
+
+fs::path distilled_file(const Distilled & d, bool fetch) {
+    if (!fetch && !has_model_dir()) return {};
+    const std::string name = d.name;
+    const fs::path path = model_dir() / "dena-ai--Semantic-DACVAE-Japanese-32dim-Distilled-Decoder" / d.sha256 / (name + ".gguf");
+    std::error_code error;
+    if (fs::is_regular_file(path, error)) return path;
+    if (!fetch) return {};
+    fs::create_directories(path.parent_path());
+    const FileLock lock(path);
+    if (fs::is_regular_file(path)) return path;
+    fs::path part = path, whole = path;
+    part += ".safetensors.part";
+    whole += ".part";
+    const std::string url = kDistilledUrl + std::string("/resolve/6f0939ff6f9b87319d0d813390e1b08f8cdf64b1/") + name + "/model.safetensors";
+    std::fprintf(stderr, "fetching %s (%s) from %s\n", d.name, megabytes(d.size).c_str(), url.c_str());
+    const auto fetched = run({"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024", "--speed-time", "60",
+                              "--output", part.u8string(), url}, false);
+    if (fetched.code || size_or_zero(part) != d.size || sha256_of(part) != d.sha256) {
+        fs::remove(part, error);
+        throw std::runtime_error("could not fetch and verify " + name + " from " + url);
+    }
+    convert_distilled(d, part, whole);
+    fs::remove(part, error);
+    fs::rename(whole, path);
+    return path;
+}
+
+}  // namespace
+
+fs::path decoder_file(const std::string & name, bool fetch) {
+    if (name == kFastDecoder) return fast_decoder_file(fetch);
+    for (const Distilled & d : kDistilled) {
+        if (name == d.name) return distilled_file(d, fetch);
+    }
+    return {};
+}
+
+std::map<std::string, std::string> decoder_files(const std::string & wanted) {
+    std::map<std::string, std::string> files;
+    for (const std::string & name : separate_decoders()) {
+        const fs::path path = decoder_file(name, name == wanted);
+        if (!path.empty()) files[name] = path.u8string();
+    }
+    return files;
+}
+
 fs::path pull(const std::string & name) {
-    if (name == kFastDecoder) return fast_decoder_file(true);
+    if (const fs::path decoder = decoder_file(name, true); !decoder.empty()) return decoder;
     const Choice c = choose(name);
     const fs::path path = path_of(c);
     std::error_code e;

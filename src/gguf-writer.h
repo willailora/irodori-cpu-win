@@ -37,15 +37,16 @@ public:
         for (const T & x : v) put(x);
     }
 
-    void tensor(const std::string & name, const void * data, int64_t ne0, int64_t ne1 = 0) {
+    void tensor(const std::string & name, const void * data, int64_t ne0, int64_t ne1 = 0, int64_t ne2 = 0) {
         append(tensors_, (uint64_t) name.size());
         tensors_ += name;
-        append(tensors_, (uint32_t) (ne1 ? 2 : 1));
+        append(tensors_, (uint32_t) (ne2 ? 3 : ne1 ? 2 : 1));
         append(tensors_, ne0);
         if (ne1) append(tensors_, ne1);
+        if (ne2) append(tensors_, ne2);
         append(tensors_, (uint32_t) 0);  // F32
         append(tensors_, (uint64_t) data_.size());
-        data_.append(static_cast<const char *>(data), ne0 * (ne1 ? ne1 : 1) * sizeof(float));
+        data_.append(static_cast<const char *>(data), ne0 * (ne1 ? ne1 : 1) * (ne2 ? ne2 : 1) * sizeof(float));
         pad(data_);
         tensor_count_++;
     }
