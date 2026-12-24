@@ -93,7 +93,7 @@ The before and after measurements are from 2026-12-12. The last column uses the 
 
 irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, and DeNA's two PDD distillations of v5-Small, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
 
-- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 12 seconds of speech a second. At `--precision f32` it still makes 3.7, about 9.8 times as fast as speech.cpp on the CPU.
+- **Fast on the CPU alone.** On four AMD EPYC 9R45 cores, MF makes 23 seconds of speech per second with the original decoder and 42 with `--codec-decoder fast-24k`.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
 - **A stand-in for speech.cpp's worker.** It speaks the JSON Lines of `speech worker`, and shares its model files and voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
@@ -155,6 +155,8 @@ Speak 「今日はいい天気ですね。」 with https://github.com/nyosegawa/
 
 The agent installs irodori-cpu, speaks the text and gives you the file. The speech and voices it makes are kept in `/home/hatch/irodori/`, so a replaced VM does not lose them.
 
+For everyday reading the agent uses MF with Fast Decoder. Ask for high quality to keep the original 48 kHz sound, or for the shortest generation time to use PDD2 with Fast Decoder on short sentences. Asking to speak faster changes the pace of speech.
+
 You can also ask for these. Start each request with this repository's URL.
 
 - **Speak in your own voice.** Attach a WAVE recording of one person speaking for a few seconds to a few tens of seconds, and ask "keep the voice of this recording as 'my voice'". After that, ask "read this in 'my voice'".
@@ -163,7 +165,7 @@ You can also ask for these. Start each request with this repository's URL.
 
 Do not imitate another person's voice without their consent.
 
-Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 3.4 seconds of speech a second on 20 sentences, about 140 s of speech (0.1.8, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
+Muse's VM has 4 vCPUs and about 1.5 CPUs of work. On an AMD EPYC 9D25, MF with the original decoder made 3.6 seconds of speech per second (0.2.0, 20 sentences, `int8`, 2 threads, 2026-12-17). Fast Decoder has yet to be measured on Muse.
 
 ## Models
 
@@ -180,6 +182,7 @@ Every model takes a reference's voice, `--voice none` (the model chooses the voi
 - PDD4 runs no faster than MF. It is here for its accuracy when it continues a long text, and for voice captions, not for speed. Asked by speech.cpp to speak a paragraph of 30 sentences, each continuing the speech before it, PDD4 was heard at a CER of 5.61% and MF at 6.89%.
 - PDD2 runs about 1.3 times as fast as MF. It sounds slightly less natural, though, and slurs words when it continues long speech (a CER of 19.9% on the same paragraph). Use it for a short text that should come sooner.
 - The PDD files also hold two distilled, smaller decoders of the codec. `--codec-decoder w768-48k` or `w384-48k` turns the latent into audio faster. `w768-48k` sounds as the original decoder does; `w384-48k` slightly less natural.
+- On the command line, all four models can use [Aratako's Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) with `--codec-decoder fast-24k`. The first use downloads about 37 MB. `say` writes a 24 kHz WAVE file. Keep the default 48 kHz decoder to preserve higher frequencies.
 - To use a voice made with v5-Small or PDD on MF, make a voice file from speech made in it.
 - A name alone uses the Q8_0 file; `:f16`, as in `irodori-tts-v5-mf:f16`, uses the F16 one.
 - The model files are kept in speech.cpp's folder, so speech.cpp can share them.
@@ -193,16 +196,30 @@ Every model takes a reference's voice, `--voice none` (the model chooses the voi
 | `irodori-cpu serve MODEL [MODEL]` | serves OpenAI's speech API (`/v1/audio/speech`) over HTTP |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | makes a voice file from reference recordings |
 | `irodori-cpu options MODEL [--json]` | lists the options a model takes, with their types, ranges and defaults |
-| `irodori-cpu pull NAME[:TYPE]...` | fetches models and prints their paths |
+| `irodori-cpu pull NAME[:TYPE]...` | fetches models or `fast-24k` and prints their paths |
 | `irodori-cpu update [--check]` | updates to the latest release once its signature holds; `--check` only says whether one is out |
 
 `say` and `worker` take speech.cpp's options by its names (`--steps`, `--seed`, `--speed` and others). [docs/options.md](docs/options.md) lists them (in Japanese).
 
 ## Accuracy and speed
 
+RTFx is the number of seconds of speech produced per second. On AWS EC2 c8a.xlarge (AMD EPYC 9R45, 2026-12-20), the worker read 20 sentences (144.6 s) in the same voice with Q8_0 at `int8`. These are medians of three runs, excluding loading. The CPU cap approximates Muse's allowance.
+
+| Model | Decoder | 4 threads | 2 threads, 150% CPU |
+|---|---|---:|---:|
+| MF | `original` | 23.2 | 9.7 |
+| MF | `fast-24k` | 41.6 | 18.0 |
+| PDD2 | `original` | 29.1 | 12.2 |
+| PDD2 | `fast-24k` | 65.1 | 29.1 |
+| PDD2 | `w384-48k` | 62.0 | 27.2 |
+| PDD4 | `fast-24k` | 41.7 | 18.0 |
+| PDD4 | `w384-48k` | 40.4 | 17.2 |
+
+Fast Decoder finishes a sentence in one pass. For a quick start to playback, PDD2 with `w384-48k` sent the first audio sooner. See [timings and recognition errors](docs/accuracy.md#fast-decoder-の速度と聞き取りの誤り).
+
 `--precision` chooses the precision of the DiT's and the codec's matrix products. `int8`, the default, is the fastest and takes the least memory. `f32` gives the speech closest to the official implementation. Against `f32`, `int8` and `bf16` sound like another take of the same sentence, as easy to make out. On x86 every precision runs with AVX-512F/BW/VL or AVX2. `int8` runs several times faster on a CPU with AVX512_VNNI, and on a Xeon with AMX under Linux, `int8` and `bf16` multiply on AMX. With AVX2, `int8` runs about 1.3 times as fast as `f32`, and `bf16` no faster than `f32`. On ARM, `int8` runs faster with dotprod or i8mm.
 
-Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-17). Speed is given as seconds of speech made a second (RTFx).
+For the precision comparison below, we used a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPUs, 20 sentences, about 150 s of speech, 2026-12-17). Compare speeds within the same machine.
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
@@ -230,12 +247,12 @@ speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v
 - [docs/worker.md](docs/worker.md): the worker's protocol
 - [docs/serve.md](docs/serve.md): using it as OpenAI's speech API
 - [docs/accuracy.md](docs/accuracy.md): the checks against the official implementation, and how speed is measured
-- [AGENTS.md](AGENTS.md): the design and the measurements, for developers
+- [AGENTS.md](AGENTS.md): the design and the working rules, for developers
 
 ## License
 
 irodori-cpu's code is under the Apache License 2.0 ([LICENSE](LICENSE)).
 
-The model files are the conversions [speech.cpp](https://github.com/nyosegawa/speech.cpp) put on Hugging Face. Each holds Aratako's [Irodori-TTS v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) or [v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF), or DeNA's [4-step PDD model](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) or [2-step one](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step), with the codec [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim) and the text encoders. The PDD files also hold DeNA's distilled [decoders](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) of the codec. All are under the MIT License.
+The model files are the conversions [speech.cpp](https://github.com/nyosegawa/speech.cpp) put on Hugging Face. Each holds Aratako's [Irodori-TTS v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) or [v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF), or DeNA's [4-step PDD model](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) or [2-step one](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step), with the codec [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim) and the text encoders. The PDD files also hold DeNA's distilled [decoders](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) of the codec. All are under the MIT License. The optional [Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) comes directly from Aratako under the MIT License.
 
 Irodori-TTS comes with ethical restrictions. Imitating a person's voice without their consent and making speech to mislead are forbidden. Read the model cards before use.

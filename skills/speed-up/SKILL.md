@@ -6,8 +6,8 @@ description: Make irodori-cpu faster or lighter in memory, or measure it, and sh
 # Making irodori-cpu faster
 
 A change to the computation goes in only when a measurement shows a gain beyond the noise and the checks against the
-official implementation still pass. AGENTS.md's Measuring holds the rules and every result so far; read it first, with
-its Open questions.
+official implementation still pass. AGENTS.md's Measuring holds the rules; every result so far and the open questions
+are in the private repository nyosegawa/irodori-cpu-plan (`measurements/`, `open-questions.md`). Read them first.
 
 ## 1. Find where the time goes
 
@@ -28,7 +28,9 @@ its Open questions.
 
 ## 3. Check the output
 
-On the development machine, with the AVX-512 kernels and again under `IRODORI_KERNELS=plain`:
+Use the EC2 instance type and region in AGENTS.md. Check `lscpu -e` and `lscpu` for separate cores and CPU flags.
+Stop the test instance when the checks and measurements end, even on failure. Run these checks with the AVX-512
+kernels and again under `IRODORI_KERNELS=plain`:
 
 - `build/kernels-check`: every kernel against the plain one, at every precision and weight type.
 - The stage checks against the official dumps: `build/<stage>-check <model.gguf> <dump dir>...` for `text`, `voice`,
@@ -37,6 +39,8 @@ On the development machine, with the AVX-512 kernels and again under `IRODORI_KE
   official code differs as much from itself (its weights rounded as the file's are, or another device).
 - The dumps come from speech.cpp's `reference/irodori-tts-v5/dump.py` (its usage is at its top) and the cases of
   `text_cases.py`; keep them on the development machine, outside the repository.
+- For the Fast Decoder, follow `tests/fast-decoder-dump.py` and compare the native 24 kHz samples with
+  `fast-decoder-check`. Pull `fast-24k` before running the worker and server checks so they exercise it.
 - A change that rounds differently (another order of sums, a lower precision) is also judged as heard:
   `bench/cer.py`, speech-bench's 20 Japanese sentences with seeds 1 and 2, before and after.
 
@@ -60,9 +64,9 @@ On the development machine, with the AVX-512 kernels and again under `IRODORI_KE
 
 - A gain within the spread between rounds of one build does not go in, however clean its code.
 - A change that trades speed for memory states both; when the trade is not clear, the user decides.
-- The commit's body gives the numbers before and after with their conditions. AGENTS.md's Measuring gets the new
-  table or row, its Open questions lose what was answered and gain what was found. A number the README or docs give
-  that moved is replaced there in the same commit (docs skill), so that a release measures nothing:
+- The commit's body gives the numbers before and after with their conditions. irodori-cpu-plan's file of the topic gets
+  the new table or row, and its `open-questions.md` loses what was answered and gains what was found. A number the
+  README or docs give that moved is replaced there in the same commit (docs skill), so that a release measures nothing:
   `python3 bench/readme-numbers.py OUT texts.txt v [--precisions ...]` gives the README's table in a few minutes, and
   with `--cer PROMPTS` its CER, needed only when the audio changed (`say` before and after, compared byte for byte).
   Precisions may run on two machines at once.

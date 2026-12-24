@@ -113,7 +113,8 @@ CommandLine parse(int argc, char ** argv) {
             std::string name = a.substr(2);
             std::replace(name.begin(), name.end(), '-', '_');
             // A boolean flag alone means true; whether it is a boolean is known once the model is read.
-            const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0);
+            const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0 &&
+                                                        std::strcmp(argv[i + 1], "-o") != 0);
             o.flags.push_back({name, next_is_value ? value() : ""});
         } else {
             throw std::runtime_error("unknown argument " + a);
@@ -153,15 +154,16 @@ std::string command_line_json() {
            "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
 }
 
-int options_command(const CommandLine & o, const Options & options, const std::string & name) {
+int options_command(const CommandLine & o, const Options & options, const std::string & name, bool can_fetch_fast) {
     bool as_json = false;
     for (const auto & [name, value] : o.flags) {
         if (name != "json" || !value.empty()) throw std::runtime_error("options takes MODEL and --json alone, not --" + name);
         as_json = true;
     }
     if (as_json) {
-        std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s}\n", json_string(name).c_str(), options.json().c_str(),
-                    command_line_json().c_str());
+        std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s,\"downloadable_codec_decoders\":[%s]}\n",
+                    json_string(name).c_str(), options.json().c_str(), command_line_json().c_str(),
+                    can_fetch_fast ? json_string(kFastDecoder).c_str() : "");
         return 0;
     }
     std::printf("%s takes these options in a request, and in worker and say as --name, with - for _:\n", name.c_str());
@@ -182,6 +184,7 @@ int options_command(const CommandLine & o, const Options & options, const std::s
         }
         std::printf("  %-26s %-6s %-14s %s\n", l.name.c_str(), l.type.c_str(), l.default_value.c_str(), range.c_str());
     }
+    if (can_fetch_fast) std::printf("Run irodori-cpu pull %s to add --codec-decoder %s.\n", kFastDecoder, kFastDecoder);
     const Precisions run = CommandLine{}.precision;
     std::printf("and these on the command line:\n"
                 "  --threads N                %d (%s)\n"
@@ -198,6 +201,7 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const Voice voice = none ? Voice{} : synth.load_voice(o.voice);
     synth.release_speaker_encoder();
     Request r = options.request(o.text, flag_values(o, options, false), 0);
+    r.native_rate = true;
     if (!o.original_audio.empty()) {
         const Wav wav = read_wav(o.original_audio);
         auto preceding = std::make_shared<Preceding>();
@@ -209,8 +213,8 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const Spoken spoken = speak_text(synth, r, o.text, voice, none, Split::Refused,
                                      [&](const float * s, int64_t n) { samples.insert(samples.end(), s, s + n); });
     const Synthesizer::Result & result = spoken.totals;
-    write_wav(o.out, samples, synth.sample_rate());
-    const double seconds = (double) samples.size() / synth.sample_rate();
+    write_wav(o.out, samples, synth.output_rate(r));
+    const double seconds = (double) samples.size() / synth.output_rate(r);
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
     // The text's seconds are all before the sampling, of which a continuation's audio takes its own.
     const double history = result.stages.seconds[(int) Stage::History];
@@ -238,14 +242,19 @@ int serve(int argc, char ** argv) {
             std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                          threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
         }
+        const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
+            return f.first == "codec_decoder" && f.second == kFastDecoder;
+        });
+        o.fast_path = fast_decoder_file(fast && command != "options").u8string();
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         if (command == "options") {
             // A low-memory synthesizer packs nothing; the options need only the file's keys.
-            const Synthesizer synth(model, kernels, o.precision, true);
-            return options_command(o, Options(model, synth), info_name(model, synth));
+            const Synthesizer synth(model, kernels, o.precision, true, o.fast_path);
+            return options_command(o, Options(model, synth), info_name(model, synth),
+                                   o.fast_path.empty() && synth.supports_fast_decoder());
         }
-        Synthesizer synth(model, kernels, o.precision, o.low_memory);
+        Synthesizer synth(model, kernels, o.precision, o.low_memory, o.fast_path);
         const Options options(model, synth);
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);
     } catch (const std::exception & e) {

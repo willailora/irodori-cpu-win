@@ -1,6 +1,6 @@
 # Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 cmake_minimum_required(VERSION 3.20)
-project(irodori-cpu VERSION 0.2.0 LANGUAGES CXX)
+project(irodori-cpu VERSION 0.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,7 @@ option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 add_library(irodori STATIC
     src/gguf.cpp
     src/codec.cpp
+    src/fast-decoder.cpp
     src/codec-conv.cpp
     src/dit.cpp
     src/linear.cpp
@@ -246,6 +247,9 @@ endif()
 add_executable(gguf-dump tools/gguf-dump.cpp)
 target_link_libraries(gguf-dump PRIVATE irodori)
 
+add_executable(fast-decoder-check tests/fast-decoder-check.cpp)
+target_link_libraries(fast-decoder-check PRIVATE irodori)
+
 add_executable(codec-check tests/codec-check.cpp)
 target_link_libraries(codec-check PRIVATE irodori)
 
@@ -262,6 +266,9 @@ target_link_libraries(parallel-check PRIVATE irodori)
 
 add_executable(stream-encode tests/stream-encode.cpp)
 target_link_libraries(stream-encode PRIVATE irodori)
+
+add_executable(gguf-check tests/gguf-check.cpp)
+target_link_libraries(gguf-check PRIVATE irodori)
 
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)

@@ -20,6 +20,8 @@
 #include <unistd.h>
 #endif
 
+#include "fast-decoder.h"
+#include "gguf-writer.h"
 #include "process.h"
 #include "sha256.h"
 #include "synthesizer.h"
@@ -202,7 +204,59 @@ fs::path model_dir() {
 #endif
 }
 
+// The checkpoint stores each tensor uncompressed, with a ZIP header and padding between
+// records. Fetch only the decoder, and verify the exact range before interpreting any bytes.
+fs::path fast_decoder_file(bool fetch) {
+    constexpr auto digest = "33e334342605e2ae3374aea0a0da0b47a51da34c9f883fe07278762a8584db35";
+    constexpr auto url = "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder/resolve/"
+                         "07a777cadedefe89c69a542abf3299b9f90e98c0/weights.pth";
+    // Local GGUF files can run without a cache directory, even with HOME (LOCALAPPDATA on Windows) unset.
+#ifdef _WIN32
+    constexpr auto home = "LOCALAPPDATA";
+#else
+    constexpr auto home = "HOME";
+#endif
+    const auto chosen = environment("SPEECH_MODEL_DIR");
+    if (!fetch && (chosen.empty() ? environment(home).empty() : !chosen.is_absolute())) return {};
+    const fs::path path = model_dir() / "Aratako--Semantic-DACVAE-Japanese-32dim-Fast-Decoder" / digest / "fast-24k.gguf";
+    std::error_code error;
+    if (fs::is_regular_file(path, error)) return path;
+    if (!fetch) return {};
+    fs::create_directories(path.parent_path());
+    const FileLock lock(path);
+    if (fs::is_regular_file(path)) return path;
+    fs::path part = path;
+    part += ".part";
+    std::fprintf(stderr, "fetching fast-24k (37 MB) from %s\n", url);
+    const auto fetched = run({"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024",
+                              "--speed-time", "60", "--range", "109460032-146439495", "--output", part.u8string(), url}, false);
+    if (fetched.code || size_or_zero(part) != 36979464 || sha256_of(part) != digest) {
+        fs::remove(part);
+        throw std::runtime_error("could not fetch and verify fast-24k; check curl and HTTP range support");
+    }
+    std::ifstream in(part, std::ios::binary);
+    GgufWriter writer;
+    writer.str("general.architecture", "irodori-lfm");
+    writer.u32("speech.sample_rate", 24000);
+    std::vector<char> data;
+    for (const auto & w : fast_weights()) {
+        data.resize(w.bytes());
+        if (!in.read(data.data(), w.bytes())) throw std::runtime_error("short fast decoder record " + w.name);
+        writer.tensor(w.name, data.data(), w.in, w.out);
+        in.seekg(128, std::ios::cur);
+    }
+    in.close();
+    writer.write(part.u8string());
+    if (sha256_of(part) != "028131a0b7e32c63454a33122a89f585383e84fc6d8dac38aaa89472448ee257") {
+        fs::remove(part);
+        throw std::runtime_error("fast-24k conversion failed the GGUF SHA-256 check");
+    }
+    fs::rename(part, path);
+    return path;
+}
+
 fs::path pull(const std::string & name) {
+    if (name == kFastDecoder) return fast_decoder_file(true);
     const Choice c = choose(name);
     const fs::path path = path_of(c);
     std::error_code e;
